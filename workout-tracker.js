@@ -13,6 +13,10 @@
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
   }
 
+  const KG_PER_LB = 0.45359237;
+  const HISTORY_LIMIT = 80;
+  const RECENT_HISTORY_PRELOAD_LIMIT = 40;
+
   function formatDisplayDate(iso) {
     if (!iso) return '';
     const [y, m, d] = iso.split('-');
@@ -66,10 +70,163 @@
     progressSelectedPath: null,
     historyShowAll: false,
     historyCollapsed: false,
-    historyListForPanel: null
+    historyListForPanel: null,
+    historyActiveKey: null,
+    historyRequestToken: 0,
+    weightUnit: 'kg'
   };
 
   const CARDIO_PRESETS = ['Walk', 'Inclined walk', 'Boxing'];
+
+  function normalizeWeightUnit(unit) {
+    return unit === 'lbs' ? 'lbs' : 'kg';
+  }
+
+  function otherWeightUnit(unit) {
+    return normalizeWeightUnit(unit) === 'lbs' ? 'kg' : 'lbs';
+  }
+
+  function formatWeightNumber(value, unit) {
+    if (value == null || Number.isNaN(Number(value))) return '';
+    const decimals = normalizeWeightUnit(unit) === 'lbs' ? 1 : 2;
+    return Number(value)
+      .toFixed(decimals)
+      .replace(/\.0+$/, '')
+      .replace(/(\.\d*?)0+$/, '$1');
+  }
+
+  function kgToDisplayWeight(weightKg, unit) {
+    if (weightKg == null || weightKg === '' || Number.isNaN(Number(weightKg))) return null;
+    const numeric = Number(weightKg);
+    return normalizeWeightUnit(unit) === 'lbs' ? numeric / KG_PER_LB : numeric;
+  }
+
+  function displayWeightToKg(weightValue, unit) {
+    if (weightValue == null || weightValue === '' || Number.isNaN(Number(weightValue))) return null;
+    const numeric = Number(weightValue);
+    return normalizeWeightUnit(unit) === 'lbs' ? numeric * KG_PER_LB : numeric;
+  }
+
+  function roundStoredWeightKg(weightKg) {
+    return Math.round(Number(weightKg) * 1000) / 1000;
+  }
+
+  function formatWeightLabel(weightKg, unit) {
+    if (weightKg == null || weightKg === '' || Number(weightKg) === 0) return 'Bodyweight';
+    const normalizedUnit = normalizeWeightUnit(unit);
+    const displayWeight = kgToDisplayWeight(weightKg, normalizedUnit);
+    return `${formatWeightNumber(displayWeight, normalizedUnit)} ${normalizedUnit === 'lbs' ? 'lb' : 'kg'}`;
+  }
+
+  function syncWeightInputMetadata() {
+    const unit = normalizeWeightUnit(state.weightUnit);
+    const label = $('workout-weight-input-label');
+    const input = $('workout-weight-input');
+    if (label) label.textContent = unit === 'lbs' ? 'Weight lb' : 'Weight kg';
+    if (!input) return;
+    input.placeholder = unit === 'lbs' ? 'lb' : 'kg';
+    input.step = unit === 'lbs' ? '0.5' : '0.25';
+    input.setAttribute('aria-label', unit === 'lbs' ? 'Weight in pounds' : 'Weight in kilograms');
+  }
+
+  function updateWeightConversionHint() {
+    const toolbar = document.querySelector('.workout-weight-toolbar');
+    const hint = $('workout-weight-convert-hint');
+    const ex = currentExercise();
+    const isCardio = ex && isCardioExercise(ex);
+    if (toolbar) toolbar.style.display = isCardio ? 'none' : '';
+    if (!hint) return;
+    if (!ex || isCardio) {
+      hint.textContent = '';
+      return;
+    }
+
+    const unit = normalizeWeightUnit(state.weightUnit);
+    const otherUnit = otherWeightUnit(unit);
+    const input = $('workout-weight-input');
+    const raw = input ? String(input.value).trim() : '';
+
+    if (!raw) {
+      hint.textContent =
+        unit === 'kg'
+          ? 'Tap LB to convert entries. Leave weight blank for bodyweight or to reuse the previous set.'
+          : 'Tap KG to convert entries. Leave weight blank for bodyweight or to reuse the previous set.';
+      return;
+    }
+
+    const numeric = parseFloat(raw);
+    if (Number.isNaN(numeric) || numeric < 0) {
+      hint.textContent = 'Enter a valid weight, or leave it blank for bodyweight.';
+      return;
+    }
+
+    const converted = kgToDisplayWeight(displayWeightToKg(numeric, unit), otherUnit);
+    hint.textContent = `${formatWeightNumber(numeric, unit)} ${unit === 'lbs' ? 'lb' : 'kg'} = ${formatWeightNumber(converted, otherUnit)} ${otherUnit === 'lbs' ? 'lb' : 'kg'}`;
+  }
+
+  function updateWeightUnitControls() {
+    const unit = normalizeWeightUnit(state.weightUnit);
+    const kgBtn = $('workout-weight-unit-kg');
+    const lbsBtn = $('workout-weight-unit-lbs');
+    [
+      { btn: kgBtn, active: unit === 'kg' },
+      { btn: lbsBtn, active: unit === 'lbs' }
+    ].forEach(({ btn, active }) => {
+      if (!btn) return;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    syncWeightInputMetadata();
+    updateWeightConversionHint();
+  }
+
+  async function applyWeightUnit(nextUnit, options) {
+    const unit = normalizeWeightUnit(nextUnit);
+    const opts = options || {};
+    const prevUnit = normalizeWeightUnit(state.weightUnit);
+    const input = $('workout-weight-input');
+
+    if (input && prevUnit !== unit && opts.convertInput !== false) {
+      const raw = String(input.value).trim();
+      if (raw !== '') {
+        const numeric = parseFloat(raw);
+        if (!Number.isNaN(numeric) && numeric >= 0) {
+          const converted = kgToDisplayWeight(displayWeightToKg(numeric, prevUnit), unit);
+          input.value = formatWeightNumber(converted, unit);
+        }
+      }
+    }
+
+    state.weightUnit = unit;
+    updateWeightUnitControls();
+    renderSetsToday();
+    renderHistoryPanelBody();
+
+    if (opts.persist === false) return;
+    try {
+      const ws = window.workoutStore;
+      if (ws && typeof ws.savePreferredWeightUnit === 'function') {
+        await ws.savePreferredWeightUnit(unit);
+      }
+    } catch (e) {
+      console.warn('applyWeightUnit', e);
+    }
+  }
+
+  async function loadWeightUnitPreference() {
+    try {
+      const ws = window.workoutStore;
+      if (ws && typeof ws.getPreferredWeightUnit === 'function') {
+        state.weightUnit = normalizeWeightUnit(await ws.getPreferredWeightUnit());
+      } else {
+        state.weightUnit = 'kg';
+      }
+    } catch (e) {
+      console.warn('loadWeightUnitPreference', e);
+      state.weightUnit = 'kg';
+    }
+    updateWeightUnitControls();
+  }
 
   function isCardioExercise(ex) {
     return ex && String(ex.name || '').trim().toLowerCase() === 'cardio';
@@ -252,9 +409,7 @@
       const act = s.cardioActivity && String(s.cardioActivity).trim() ? String(s.cardioActivity).trim() : '—';
       return `Set ${setNum}: ${m} min · ${act}`;
     }
-    const w = s.weightKg;
-    const wLabel =
-      w == null || w === '' || Number(w) === 0 ? 'Bodyweight' : `${w} kg`;
+    const wLabel = formatWeightLabel(s.weightKg, state.weightUnit);
     const r = s.reps != null ? s.reps : '—';
     return `Set ${setNum}: ${wLabel} × ${r} reps`;
   }
@@ -350,7 +505,8 @@
     }
   }
 
-  function renderSessionUI() {
+  function renderSessionUI(options) {
+    const opts = options || {};
     const ex = currentExercise();
     const title = $('workout-session-title');
     const prog = $('workout-session-progress');
@@ -380,10 +536,13 @@
     if (oneoff) oneoff.style.display = 'flex';
 
     updateStrengthCardioFields(ex);
+    updateWeightUnitControls();
     updateSaveNextButtons(ex);
 
     renderWorkoutOutline();
-    void refreshExerciseHistoryPanel();
+    if (opts.refreshHistory !== false) {
+      void refreshExerciseHistoryPanel(!!opts.forceHistory);
+    }
   }
 
   function renderWorkoutOutline() {
@@ -441,6 +600,7 @@
       o.value = '';
       o.style.display = 'none';
     }
+    updateWeightConversionHint();
   }
 
   function beginEditSet(i) {
@@ -483,7 +643,9 @@
       const wv = s.weightKg;
       if (wi) {
         wi.value =
-          wv != null && wv !== '' && Number(wv) !== 0 && !Number.isNaN(Number(wv)) ? String(wv) : '';
+          wv != null && wv !== '' && Number(wv) !== 0 && !Number.isNaN(Number(wv))
+            ? formatWeightNumber(kgToDisplayWeight(wv, state.weightUnit), state.weightUnit)
+            : '';
       }
       if (ri) ri.value = s.reps != null ? String(s.reps) : '';
       const minInp = $('workout-cardio-minutes');
@@ -514,26 +676,30 @@
     if (state.editingSetIndex === i) state.editingSetIndex = null;
     else if (state.editingSetIndex != null && state.editingSetIndex > i) state.editingSetIndex--;
     clearWorkoutInputs();
-    renderSessionUI();
+    renderSessionUI({ refreshHistory: false });
     await persistSession();
   }
 
   function cancelEditSet() {
     state.editingSetIndex = null;
     clearWorkoutInputs();
-    renderSessionUI();
+    renderSessionUI({ refreshHistory: false });
   }
 
   async function openSessionOverlay(isoDate, dayPlan) {
     await mergeSessionForContinue(isoDate, dayPlan);
     closeLogWorkoutModal();
     state.editingSetIndex = null;
+    state.historyListForPanel = [];
+    state.historyActiveKey = null;
+    state.historyRequestToken++;
     openModal($('workout-session-overlay'));
     clearWorkoutInputs();
     state.historyCollapsed = false;
     state.historyShowAll = false;
     closeChangeDatePanel();
-    renderSessionUI();
+    renderSessionUI({ refreshHistory: false });
+    void primeSessionHistoryCache();
   }
 
   function closeSessionOverlay() {
@@ -586,7 +752,7 @@
     await ws.deleteSession(oldIso);
     state.session.isoDate = newIso;
     closeChangeDatePanel();
-    renderSessionUI();
+    renderSessionUI({ forceHistory: true });
   }
 
   async function onSaveSet() {
@@ -648,7 +814,7 @@
         }
       }
 
-      renderSessionUI();
+      renderSessionUI({ refreshHistory: false });
       await persistSession();
       return;
     }
@@ -665,13 +831,14 @@
     }
 
     const rawW = wStr !== '' ? parseFloat(wStr) : NaN;
-    const hasPositiveWeight = !Number.isNaN(rawW) && rawW > 0;
+    const enteredWeightKg = !Number.isNaN(rawW) && rawW > 0 ? displayWeightToKg(rawW, state.weightUnit) : NaN;
+    const hasPositiveWeight = !Number.isNaN(enteredWeightKg) && enteredWeightKg > 0;
     let weightVal;
     let usedCarryover = false;
     let carryoverBw = false;
 
     if (hasPositiveWeight) {
-      weightVal = rawW;
+      weightVal = roundStoredWeightKg(enteredWeightKg);
     } else {
       const prev = getLastStrengthCarryover(ex, excl);
       if (prev == null) {
@@ -702,14 +869,14 @@
       if (hint) {
         hint.textContent = carryoverBw
           ? 'Saved as bodyweight (matching your previous set).'
-          : `Saved using ${weightVal} kg from your previous set.`;
+          : `Saved using ${formatWeightLabel(weightVal, state.weightUnit)} from your previous set.`;
         setTimeout(() => {
           if (hint && hint.textContent.indexOf('Saved') === 0) hint.textContent = '';
         }, 2800);
       }
     }
 
-    renderSessionUI();
+    renderSessionUI({ refreshHistory: false });
     await persistSession();
   }
 
@@ -758,6 +925,30 @@
     await persistSession();
   }
 
+  function buildHistoryStateKey(ex, excludePath) {
+    if (!ex) return '';
+    return JSON.stringify({
+      templateId: ex.templateId || null,
+      name: (ex.name || '').trim().toLowerCase(),
+      excludePath: excludePath || ''
+    });
+  }
+
+  function formatHistoryDate(path) {
+    return formatProgressListLabel(path) || path;
+  }
+
+  function buildHistorySetChipText(entry, set, index) {
+    if (entry.kind === 'cardio') {
+      const minutes = set.minutes != null ? set.minutes : '—';
+      const activity = set.cardioActivity && String(set.cardioActivity).trim() ? String(set.cardioActivity).trim() : '—';
+      return `Set ${index + 1}: ${minutes} min · ${activity}`;
+    }
+    const weight = formatWeightLabel(set.weightKg, state.weightUnit);
+    const reps = set.reps != null ? set.reps : '—';
+    return `Set ${index + 1}: ${weight} × ${reps}`;
+  }
+
   function renderHistoryPanelBody() {
     const body = $('workout-history-body');
     const content = $('workout-history-content');
@@ -778,9 +969,18 @@
       const rows = hist.slice(0, limit);
       content.innerHTML = rows
         .map((h) => {
-          const wStr = String(h.weightKg);
-          const wCol = /\bmin\b/i.test(wStr) || wStr === 'Bodyweight' ? wStr : `${wStr} kg`;
-          return `<div class="workout-history-line"><span class="workout-history-date">${escapeHtml(h.datePath)}</span> <span class="workout-history-w">${escapeHtml(wCol)}</span> <span class="workout-history-r">${escapeHtml(h.repsDisplay)}</span></div>`;
+          const setCount = Array.isArray(h.sets) ? h.sets.length : 0;
+          const meta =
+            h.kind === 'cardio'
+              ? `${setCount} set${setCount === 1 ? '' : 's'}${h.detail && h.detail !== '—' ? ` · ${h.detail}` : ''}`
+              : `${setCount} set${setCount === 1 ? '' : 's'} · reps ${h.repsDisplay}${h.hasWeightChanges ? ' · varied weight' : ''}`;
+          const chips = (h.sets || [])
+            .map(
+              (set, index) =>
+                `<span class="workout-history-set-chip">${escapeHtml(buildHistorySetChipText(h, set, index))}</span>`
+            )
+            .join('');
+          return `<article class="workout-history-entry"><div class="workout-history-top"><span class="workout-history-date">${escapeHtml(formatHistoryDate(h.datePath))}</span><span class="workout-history-meta">${escapeHtml(meta)}</span></div><div class="workout-history-set-list">${chips}</div></article>`;
         })
         .join('');
     }
@@ -812,23 +1012,76 @@
     }
   }
 
-  async function refreshExerciseHistoryPanel() {
+  async function refreshExerciseHistoryPanel(force) {
     const ex = currentExercise();
     if (!ex) {
       state.historyListForPanel = [];
+      state.historyActiveKey = null;
       renderHistoryPanelBody();
       return;
     }
     const ws = window.workoutStore;
     if (!ws) {
       state.historyListForPanel = [];
+      state.historyActiveKey = null;
       renderHistoryPanelBody();
       return;
     }
     const { path } = ws.splitDatePath(state.session.isoDate);
-    const hist = await ws.getExerciseHistory(ex.templateId, ex.name, path, 80);
+    const key = buildHistoryStateKey(ex, path);
+    if (!force && key === state.historyActiveKey && Array.isArray(state.historyListForPanel)) {
+      renderHistoryPanelBody();
+      return;
+    }
+    state.historyActiveKey = key;
+    const requestToken = ++state.historyRequestToken;
+    const cached =
+      typeof ws.getCachedExerciseHistory === 'function'
+        ? ws.getCachedExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT)
+        : null;
+    if (cached) {
+      state.historyListForPanel = cached;
+      renderHistoryPanelBody();
+      return;
+    }
+    const content = $('workout-history-content');
+    const moreBtn = $('workout-history-more');
+    const body = $('workout-history-body');
+    if (content) {
+      content.innerHTML = '<p class="workout-history-empty">Loading previous logs…</p>';
+    }
+    if (body) {
+      body.style.display = '';
+      body.removeAttribute('aria-hidden');
+    }
+    if (moreBtn) moreBtn.style.display = 'none';
+    const hist = await ws.getExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT);
+    if (requestToken !== state.historyRequestToken || state.historyActiveKey !== key) return;
     state.historyListForPanel = hist;
     renderHistoryPanelBody();
+  }
+
+  async function primeSessionHistoryCache() {
+    const ws = window.workoutStore;
+    if (!ws || !state.session.isoDate) return;
+    try {
+      await ws.preloadRecentSessions(RECENT_HISTORY_PRELOAD_LIMIT);
+      const { path } = ws.splitDatePath(state.session.isoDate);
+      const seen = new Set();
+      await Promise.all(
+        (state.session.exercises || []).map((ex) => {
+          const cacheKey = buildHistoryStateKey(ex, path);
+          if (!cacheKey || seen.has(cacheKey)) return Promise.resolve();
+          seen.add(cacheKey);
+          return ws.getExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT);
+        })
+      );
+      if (state.historyActiveKey && state.historyActiveKey === buildHistoryStateKey(currentExercise(), path)) {
+        renderHistoryPanelBody();
+      }
+    } catch (e) {
+      console.warn('primeSessionHistoryCache', e);
+    }
   }
 
   function closeHistory() {
@@ -1028,6 +1281,7 @@
   /* ---- View progress ---- */
   async function openProgressModal() {
     const ws = window.workoutStore;
+    await ws.preloadRecentSessions(120);
     const rawPaths = await ws.getRecentSessionPaths(120);
     const list = $('view-progress-list');
     state.progressSelectedPath = null;
@@ -1152,6 +1406,7 @@
 
   function initWorkoutTrackerPage() {
     bindNavToggle();
+    void loadWeightUnitPreference();
 
     $('log-workout-btn') && $('log-workout-btn').addEventListener('click', () => void openLogWorkoutModal());
     $('log-workout-date') &&
@@ -1212,12 +1467,22 @@
     const weightInput = $('workout-weight-input');
     const repsInput = $('workout-reps-input');
     if (weightInput) {
+      weightInput.addEventListener('input', () => updateWeightConversionHint());
       weightInput.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter') return;
         e.preventDefault();
         if (repsInput) repsInput.focus();
       });
     }
+
+    $('workout-weight-unit-kg') &&
+      $('workout-weight-unit-kg').addEventListener('click', () => {
+        void applyWeightUnit('kg');
+      });
+    $('workout-weight-unit-lbs') &&
+      $('workout-weight-unit-lbs').addEventListener('click', () => {
+        void applyWeightUnit('lbs');
+      });
     if (repsInput) {
       repsInput.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter') return;
@@ -1351,6 +1616,7 @@
       if (window.workoutStore) {
         state.templatesCache = await window.workoutStore.getTemplates();
       }
+      await loadWeightUnitPreference();
     });
 
     setTimeout(() => {

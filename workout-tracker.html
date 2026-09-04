@@ -175,11 +175,20 @@
         <div id="workout-log-controls" class="workout-log-controls workout-log-controls-stack">
           <form id="workout-set-form" class="workout-set-form" action="javascript:void(0)">
             <div id="workout-strength-fields" class="workout-log-fields-inline workout-strength-input-row workout-strength-one-row">
-              <label class="sr-only" for="workout-weight-input">Weight kg</label>
-              <input type="number" class="workout-weight-input" id="workout-weight-input" inputmode="decimal" step="0.25" min="0" placeholder="kg">
-              <label class="sr-only" for="workout-reps-input">Reps this set</label>
-              <input type="number" class="workout-reps-input" id="workout-reps-input" inputmode="numeric" step="1" min="0" placeholder="Reps" enterkeyhint="done">
-              <button type="submit" class="workout-save-set-btn workout-save-set-strength" id="workout-save-set-btn">Save set</button>
+              <div class="workout-weight-toolbar" aria-label="Weight units and conversion">
+                <div class="workout-weight-unit-switch" role="group" aria-label="Weight unit">
+                  <button type="button" class="workout-weight-unit-btn is-active" id="workout-weight-unit-kg" aria-pressed="true">KG</button>
+                  <button type="button" class="workout-weight-unit-btn" id="workout-weight-unit-lbs" aria-pressed="false">LB</button>
+                </div>
+                <p id="workout-weight-convert-hint" class="workout-weight-convert-hint">Weights are shown in kilograms.</p>
+              </div>
+              <div class="workout-strength-entry-row">
+                <label class="sr-only" id="workout-weight-input-label" for="workout-weight-input">Weight kg</label>
+                <input type="number" class="workout-weight-input" id="workout-weight-input" inputmode="decimal" step="0.25" min="0" placeholder="kg">
+                <label class="sr-only" for="workout-reps-input">Reps this set</label>
+                <input type="number" class="workout-reps-input" id="workout-reps-input" inputmode="numeric" step="1" min="0" placeholder="Reps" enterkeyhint="done">
+                <button type="submit" class="workout-save-set-btn workout-save-set-strength" id="workout-save-set-btn">Save set</button>
+              </div>
             </div>
             <div id="workout-cardio-fields" class="workout-log-fields-inline workout-cardio-fields" style="display: none;">
               <label class="sr-only" for="workout-cardio-minutes">Minutes</label>

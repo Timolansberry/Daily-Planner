@@ -392,8 +392,70 @@ const storage = {
 window.workoutStore = {
   LS_DAY: 'workoutLocal:workoutDay',
   LS_META: 'workoutLocal:workoutMeta',
+  _sessionCache: new Map(),
+  _recentSessionPathsCache: null,
+  _exerciseHistoryCache: new Map(),
   sessionLsKey(path) {
     return 'workoutLocal:session:' + path;
+  },
+
+  _readMetaLocal() {
+    const raw = localStorage.getItem(this.LS_META);
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  },
+
+  _writeMetaLocal(patch) {
+    const next = { ...this._readMetaLocal(), ...(patch || {}) };
+    localStorage.setItem(this.LS_META, JSON.stringify(next));
+    return next;
+  },
+
+  _clearDerivedCaches() {
+    this._exerciseHistoryCache.clear();
+  },
+
+  _cacheSession(path, value) {
+    if (!path) return value;
+    if (value == null) this._sessionCache.delete(path);
+    else this._sessionCache.set(path, value);
+    return value;
+  },
+
+  _historyCacheKey(templateId, name, excludePath, limit) {
+    return JSON.stringify({
+      templateId: templateId || null,
+      name: (name || '').trim().toLowerCase(),
+      excludePath: excludePath || '',
+      limit: limit || 15
+    });
+  },
+
+  getCachedExerciseHistory(templateId, name, excludePath, limit) {
+    const key = this._historyCacheKey(templateId, name, excludePath, limit);
+    return this._exerciseHistoryCache.has(key) ? this._exerciseHistoryCache.get(key) : null;
+  },
+
+  _normalizeStrengthWeight(weight) {
+    if (weight === '' || weight == null) return null;
+    const n = Number(weight);
+    if (Number.isNaN(n) || n === 0) return null;
+    return n;
+  },
+
+  _normalizeStrengthHistorySet(set) {
+    return {
+      weightKg: this._normalizeStrengthWeight(set && set.weightKg),
+      reps:
+        set && set.reps != null && set.reps !== '' && !Number.isNaN(Number(set.reps))
+          ? Number(set.reps)
+          : null
+    };
   },
 
   _base() {
@@ -483,18 +545,19 @@ window.workoutStore = {
 
   async getSession(isoDate) {
     const { y, m, d, path } = this.splitDatePath(isoDate);
+    if (this._sessionCache.has(path)) return this._sessionCache.get(path);
     const base = this._base();
     if (storage._firebaseReady && base && window.firebase && window.firebase.db) {
       try {
         const { ref, get } = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
         const snap = await get(ref(window.firebase.db, `${base}/${y}/${m}/${d}`));
-        if (snap.exists()) return snap.val();
+        if (snap.exists()) return this._cacheSession(path, snap.val());
       } catch (e) {
         console.error('workoutStore.getSession', e);
       }
     }
     const raw = localStorage.getItem(this.sessionLsKey(path));
-    return raw ? JSON.parse(raw) : null;
+    return this._cacheSession(path, raw ? JSON.parse(raw) : null);
   },
 
   /**
@@ -540,8 +603,11 @@ window.workoutStore = {
     } catch (e) {
       console.error('workoutStore.deleteSession ls', e);
     }
+    this._cacheSession(path, null);
+    this._clearDerivedCaches();
     const list = await this.getRecentSessionPaths(80);
     const merged = list.filter((p) => p !== path);
+    this._recentSessionPathsCache = merged.slice();
     if (storage._firebaseReady && base && window.firebase && window.firebase.db) {
       try {
         const { ref, set } = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
@@ -551,7 +617,7 @@ window.workoutStore = {
       }
     }
     try {
-      localStorage.setItem(this.LS_META, JSON.stringify({ recentSessionPaths: merged }));
+      this._writeMetaLocal({ recentSessionPaths: merged });
     } catch (e) {
       console.error('workoutStore.deleteSession meta ls', e);
     }
@@ -578,12 +644,15 @@ window.workoutStore = {
       }
     }
     localStorage.setItem(this.sessionLsKey(path), JSON.stringify(payload));
+    this._cacheSession(path, payload);
+    this._clearDerivedCaches();
     await this._pushRecentPath(path);
   },
 
   async _pushRecentPath(path) {
     const list = await this.getRecentSessionPaths(80);
     const merged = [path, ...list.filter((p) => p !== path)].slice(0, 50);
+    this._recentSessionPathsCache = merged.slice();
     const base = this._base();
     if (storage._firebaseReady && base && window.firebase && window.firebase.db) {
       try {
@@ -593,45 +662,88 @@ window.workoutStore = {
         console.error('workoutStore._pushRecentPath', e);
       }
     }
-    localStorage.setItem(this.LS_META, JSON.stringify({ recentSessionPaths: merged }));
+    this._writeMetaLocal({ recentSessionPaths: merged });
   },
 
   async getRecentSessionPaths(limit) {
+    if (Array.isArray(this._recentSessionPathsCache)) {
+      return this._recentSessionPathsCache.slice(0, limit);
+    }
     const base = this._base();
     if (storage._firebaseReady && base && window.firebase && window.firebase.db) {
       try {
         const { ref, get } = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
         const snap = await get(ref(window.firebase.db, `${base}/_meta/recentSessionPaths`));
-        if (snap.exists() && Array.isArray(snap.val())) return snap.val().slice(0, limit);
+        if (snap.exists() && Array.isArray(snap.val())) {
+          this._recentSessionPathsCache = snap.val().slice();
+          return this._recentSessionPathsCache.slice(0, limit);
+        }
       } catch (e) {
         console.error('workoutStore.getRecentSessionPaths', e);
       }
     }
-    const raw = localStorage.getItem(this.LS_META);
-    if (!raw) return [];
-    try {
-      const o = JSON.parse(raw);
-      return Array.isArray(o.recentSessionPaths) ? o.recentSessionPaths.slice(0, limit) : [];
-    } catch {
-      return [];
-    }
+    const meta = this._readMetaLocal();
+    this._recentSessionPathsCache = Array.isArray(meta.recentSessionPaths) ? meta.recentSessionPaths.slice() : [];
+    return this._recentSessionPathsCache.slice(0, limit);
   },
 
   async loadSessionByPath(path) {
     const [y, m, d] = path.split('/');
     if (!y || !m || !d) return null;
+    if (this._sessionCache.has(path)) return this._sessionCache.get(path);
     const base = this._base();
     if (storage._firebaseReady && base && window.firebase && window.firebase.db) {
       try {
         const { ref, get } = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
         const snap = await get(ref(window.firebase.db, `${base}/${y}/${m}/${d}`));
-        if (snap.exists()) return snap.val();
+        if (snap.exists()) return this._cacheSession(path, snap.val());
       } catch (e) {
         console.error('workoutStore.loadSessionByPath', e);
       }
     }
     const raw = localStorage.getItem(this.sessionLsKey(path));
-    return raw ? JSON.parse(raw) : null;
+    return this._cacheSession(path, raw ? JSON.parse(raw) : null);
+  },
+
+  async preloadRecentSessions(limit) {
+    const paths = await this.getRecentSessionPaths(limit || 40);
+    await Promise.all(paths.map((path) => this.loadSessionByPath(path)));
+    return paths;
+  },
+
+  async getPreferredWeightUnit() {
+    const meta = this._readMetaLocal();
+    const localUnit = meta.preferredWeightUnit === 'lbs' ? 'lbs' : meta.preferredWeightUnit === 'kg' ? 'kg' : null;
+    const base = this._base();
+    if (storage._firebaseReady && base && window.firebase && window.firebase.db) {
+      try {
+        const { ref, get } = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
+        const snap = await get(ref(window.firebase.db, `${base}/_meta/preferredWeightUnit`));
+        if (snap.exists()) {
+          const remoteUnit = snap.val() === 'lbs' ? 'lbs' : 'kg';
+          this._writeMetaLocal({ preferredWeightUnit: remoteUnit });
+          return remoteUnit;
+        }
+      } catch (e) {
+        console.error('workoutStore.getPreferredWeightUnit', e);
+      }
+    }
+    return localUnit || 'kg';
+  },
+
+  async savePreferredWeightUnit(unit) {
+    const normalized = unit === 'lbs' ? 'lbs' : 'kg';
+    const base = this._base();
+    if (storage._firebaseReady && base && window.firebase && window.firebase.db) {
+      try {
+        const { ref, set } = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
+        await set(ref(window.firebase.db, `${base}/_meta/preferredWeightUnit`), normalized);
+      } catch (e) {
+        console.error('workoutStore.savePreferredWeightUnit', e);
+      }
+    }
+    this._writeMetaLocal({ preferredWeightUnit: normalized });
+    return normalized;
   },
 
   /**
@@ -639,13 +751,19 @@ window.workoutStore = {
    */
   async getExerciseHistory(templateId, name, excludePath, limit) {
     const cap = limit || 15;
-    const paths = await this.getRecentSessionPaths(40);
+    const cacheKey = this._historyCacheKey(templateId, name, excludePath, cap);
+    if (this._exerciseHistoryCache.has(cacheKey)) {
+      return this._exerciseHistoryCache.get(cacheKey);
+    }
+    const paths = await this.preloadRecentSessions(40);
     const history = [];
     const nameKey = (name || '').trim().toLowerCase();
+    const candidatePaths = paths.filter((p) => p !== excludePath);
+    const sessions = await Promise.all(candidatePaths.map((p) => this.loadSessionByPath(p)));
 
-    for (const p of paths) {
-      if (p === excludePath) continue;
-      const session = await this.loadSessionByPath(p);
+    for (let i = 0; i < candidatePaths.length; i++) {
+      const p = candidatePaths[i];
+      const session = sessions[i];
       if (!session || !Array.isArray(session.exercises)) continue;
       for (const ex of session.exercises) {
         let match = false;
@@ -657,28 +775,44 @@ window.workoutStore = {
         if (!match) continue;
         const sets = Array.isArray(ex.sets) ? ex.sets : [];
         if (!sets.length) continue;
-        const last = sets[sets.length - 1];
         const isCardio = nameKey === 'cardio';
         if (isCardio) {
+          const normalizedSets = sets.map((set) => ({
+            minutes:
+              set && set.minutes != null && set.minutes !== '' && !Number.isNaN(Number(set.minutes))
+                ? Number(set.minutes)
+                : null,
+            cardioActivity:
+              set && set.cardioActivity != null && String(set.cardioActivity).trim() !== ''
+                ? String(set.cardioActivity).trim()
+                : ''
+          }));
+          const last = normalizedSets[normalizedSets.length - 1];
           const minutes = last.minutes != null ? last.minutes : '—';
-          const act = last.cardioActivity != null && String(last.cardioActivity).trim() !== ''
-            ? String(last.cardioActivity).trim()
-            : '—';
+          const act = last.cardioActivity || '—';
           history.push({
             datePath: p,
-            weightKg: `${minutes} min`,
-            repsDisplay: act
+            kind: 'cardio',
+            summary: `${minutes} min`,
+            detail: act,
+            sets: normalizedSets
           });
         } else {
-          const repsDisplay = '(' + sets.map((s) => String(s.reps != null ? s.reps : '—')).join('-') + ')';
-          const w = last.weightKg;
-          const weightKg =
-            w != null && w !== '' && Number(w) !== 0 && !Number.isNaN(Number(w)) ? w : 'Bodyweight';
-          history.push({ datePath: p, weightKg, repsDisplay });
+          const normalizedSets = sets.map((set) => this._normalizeStrengthHistorySet(set));
+          const weightKeys = new Set(
+            normalizedSets.map((set) => (set.weightKg == null ? 'bw' : String(set.weightKg)))
+          );
+          history.push({
+            datePath: p,
+            kind: 'strength',
+            sets: normalizedSets,
+            repsDisplay: normalizedSets.map((set) => String(set.reps != null ? set.reps : '—')).join('-'),
+            hasWeightChanges: weightKeys.size > 1
+          });
         }
         break;
       }
-        if (history.length >= cap) break;
+      if (history.length >= cap) break;
     }
     const pathToTime = (p) => {
       const parts = (p || '').split('/');
@@ -689,6 +823,7 @@ window.workoutStore = {
       return new Date(y, mo - 1, da).getTime();
     };
     history.sort((a, b) => pathToTime(b.datePath) - pathToTime(a.datePath));
+    this._exerciseHistoryCache.set(cacheKey, history);
     return history;
   },
 

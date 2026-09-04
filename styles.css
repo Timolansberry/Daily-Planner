@@ -1442,24 +1442,85 @@ body {
 }
 
 .workout-strength-one-row {
-  flex-wrap: nowrap;
+  flex-direction: column;
+  align-items: stretch;
   width: 100%;
   box-sizing: border-box;
 }
 
-.workout-strength-one-row .workout-weight-input {
-  width: 4.25rem;
+.workout-weight-toolbar {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: rgba(0, 179, 255, 0.06);
+}
+
+.workout-weight-unit-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.workout-weight-unit-btn {
+  min-width: 3.25rem;
+  min-height: 2.25rem;
+  padding: 0 var(--space-3);
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.workout-weight-unit-btn + .workout-weight-unit-btn {
+  border-left: 1px solid var(--border);
+}
+
+.workout-weight-unit-btn.is-active {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.workout-weight-convert-hint {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+  text-align: right;
+}
+
+.workout-strength-entry-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.workout-strength-entry-row .workout-weight-input {
+  width: 5.5rem;
   flex-shrink: 0;
 }
 
-.workout-strength-one-row .workout-reps-input {
+.workout-strength-entry-row .workout-reps-input {
   flex: 1;
-  min-width: 3rem;
+  min-width: 0;
   width: auto;
   max-width: none;
 }
 
-.workout-strength-one-row .workout-save-set-btn {
+.workout-strength-entry-row .workout-save-set-btn {
   flex-shrink: 0;
 }
 
@@ -1578,6 +1639,12 @@ body {
   margin-top: var(--space-2);
 }
 
+.workout-history-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
 .workout-history-close {
   background: transparent;
   border: 1px solid var(--border);
@@ -1594,9 +1661,53 @@ body {
   color: var(--text);
 }
 
+.workout-history-entry {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.workout-history-entry:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.workout-history-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
 .workout-history-date {
   color: var(--muted);
-  margin-right: var(--space-2);
+  margin-right: 0;
+  font-weight: 600;
+}
+
+.workout-history-meta {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  text-align: right;
+}
+
+.workout-history-set-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.workout-history-set-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  color: var(--text);
+  font-size: var(--font-size-xs);
+  line-height: 1.35;
 }
 
 .workout-oneoff-row {
@@ -1716,6 +1827,40 @@ button.workout-outline-item:hover {
   font-weight: 600;
   flex: 1;
   min-width: 0;
+}
+
+@media (max-width: 420px) {
+  .workout-weight-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .workout-weight-convert-hint {
+    text-align: left;
+  }
+
+  .workout-strength-entry-row {
+    flex-wrap: wrap;
+  }
+
+  .workout-strength-entry-row .workout-weight-input,
+  .workout-strength-entry-row .workout-reps-input {
+    flex: 1 1 calc(50% - var(--space-1));
+    width: auto;
+  }
+
+  .workout-strength-entry-row .workout-save-set-btn {
+    width: 100%;
+  }
+
+  .workout-history-top {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .workout-history-meta {
+    text-align: left;
+  }
 }
 
 .workout-outline-badge {
