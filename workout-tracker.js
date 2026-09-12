@@ -698,7 +698,9 @@
     state.historyCollapsed = false;
     state.historyShowAll = false;
     closeChangeDatePanel();
-    renderSessionUI({ refreshHistory: false });
+    // Start the first exercise's history request immediately; the background
+    // preload below still warms the remaining exercises for fast navigation.
+    renderSessionUI();
     void primeSessionHistoryCache();
   }
 
@@ -985,6 +987,10 @@
         .join('');
     }
 
+    // Keep a session's set chips together on one row only when every chip fits.
+    // Otherwise a vertical list is easier to scan and avoids an uneven final row.
+    updateHistorySetLayouts();
+
     if (state.historyCollapsed) {
       body.style.display = 'none';
       body.setAttribute('aria-hidden', 'true');
@@ -1082,6 +1088,19 @@
     } catch (e) {
       console.warn('primeSessionHistoryCache', e);
     }
+  }
+
+  function updateHistorySetLayouts() {
+    document.querySelectorAll('.workout-history-set-list').forEach((list) => {
+      const chips = Array.from(list.querySelectorAll('.workout-history-set-chip'));
+      list.classList.remove('is-stacked');
+      if (chips.length < 2) return;
+
+      const styles = window.getComputedStyle(list);
+      const gap = parseFloat(styles.columnGap || styles.gap) || 0;
+      const requiredWidth = chips.reduce((total, chip) => total + chip.offsetWidth, 0) + gap * (chips.length - 1);
+      list.classList.toggle('is-stacked', requiredWidth > list.clientWidth + 1);
+    });
   }
 
   function closeHistory() {
@@ -1407,6 +1426,7 @@
   function initWorkoutTrackerPage() {
     bindNavToggle();
     void loadWeightUnitPreference();
+    window.addEventListener('resize', () => requestAnimationFrame(updateHistorySetLayouts));
 
     $('log-workout-btn') && $('log-workout-btn').addEventListener('click', () => void openLogWorkoutModal());
     $('log-workout-date') &&
