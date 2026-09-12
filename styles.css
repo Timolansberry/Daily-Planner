@@ -1701,12 +1701,7 @@ body {
 
 .workout-history-set-list.is-stacked {
   flex-direction: column;
-  align-items: stretch;
-}
-
-.workout-history-set-list.is-stacked .workout-history-set-chip {
-  width: 100%;
-  box-sizing: border-box;
+  align-items: flex-start;
 }
 
 .workout-history-set-chip {
@@ -1882,12 +1877,7 @@ button.workout-outline-item:hover {
 @media (max-width: 767px) {
   .workout-history-set-list {
     flex-direction: column;
-    align-items: stretch;
-  }
-
-  .workout-history-set-chip {
-    width: 100%;
-    box-sizing: border-box;
+    align-items: flex-start;
   }
 }
 
