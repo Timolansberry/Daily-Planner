@@ -14,8 +14,9 @@
   }
 
   const KG_PER_LB = 0.45359237;
-  const HISTORY_LIMIT = 80;
+  const HISTORY_LIMIT = 500;
   const RECENT_HISTORY_PRELOAD_LIMIT = 40;
+  const PROGRESS_PAGE_SIZE = 25;
 
   function formatDisplayDate(iso) {
     if (!iso) return '';
@@ -68,6 +69,8 @@
     templatesCache: { A: [], B: [], C: [], weekdayByPlan: { A: [], B: [], C: [] } },
     editingSetIndex: null,
     progressSelectedPath: null,
+    progressPaths: [],
+    progressVisibleCount: 25,
     historyShowAll: false,
     historyCollapsed: false,
     historyListForPanel: null,
@@ -1041,14 +1044,16 @@
     }
     state.historyActiveKey = key;
     const requestToken = ++state.historyRequestToken;
-    const cached =
-      typeof ws.getCachedExerciseHistory === 'function'
-        ? ws.getCachedExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT)
-        : null;
-    if (cached) {
-      state.historyListForPanel = cached;
-      renderHistoryPanelBody();
-      return;
+    if (!force) {
+      const cached =
+        typeof ws.getCachedExerciseHistory === 'function'
+          ? ws.getCachedExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT)
+          : null;
+      if (cached) {
+        state.historyListForPanel = cached;
+        renderHistoryPanelBody();
+        return;
+      }
     }
     const content = $('workout-history-content');
     const moreBtn = $('workout-history-more');
@@ -1298,31 +1303,86 @@
   }
 
   /* ---- View progress ---- */
-  async function openProgressModal() {
-    const ws = window.workoutStore;
-    await ws.preloadRecentSessions(120);
-    const rawPaths = await ws.getRecentSessionPaths(120);
+  function renderProgressList() {
     const list = $('view-progress-list');
-    state.progressSelectedPath = null;
+    const more = $('view-progress-more');
+    const count = $('view-progress-count');
     if (!list) return;
-    const withWork = [];
-    for (const p of rawPaths) {
-      const sess = await ws.loadSessionByPath(p);
-      if (ws.sessionRecordHasWork(sess)) withWork.push(p);
-    }
-    withWork.sort((a, b) => pathToSortTime(b) - pathToSortTime(a));
-    const paths = withWork.slice(0, 25);
-    if (!paths.length) {
+    const total = state.progressPaths.length;
+    const visible = state.progressPaths.slice(0, state.progressVisibleCount);
+    if (!total) {
       list.innerHTML = '<li class="workout-progress-empty">No logged sessions yet.</li>';
     } else {
-      list.innerHTML = paths
+      list.innerHTML = visible
         .map(
           (p) =>
             `<li class="workout-progress-li" data-session-path="${escapeHtml(p)}"><button type="button" class="workout-progress-item" data-session-path="${escapeHtml(p)}" aria-expanded="false">${escapeHtml(formatProgressListLabel(p))}</button><div class="workout-progress-inline-detail" style="display:none" aria-live="polite"></div></li>`
         )
         .join('');
     }
+    if (count) {
+      count.hidden = total === 0;
+      count.textContent = !total
+        ? ''
+        : visible.length < total
+          ? `Showing ${visible.length} of ${total} sessions`
+          : `Showing all ${total} session${total === 1 ? '' : 's'}`;
+    }
+    if (more) {
+      const remaining = total - visible.length;
+      more.hidden = remaining <= 0;
+      more.textContent = remaining > 0 ? `Load more (${remaining} remaining)` : 'Load more';
+    }
+  }
+
+  let progressRequestToken = 0;
+
+  async function openProgressModal() {
+    const ws = window.workoutStore;
+    const requestToken = ++progressRequestToken;
+    const list = $('view-progress-list');
+    state.progressSelectedPath = null;
+    state.progressPaths = [];
+    state.progressVisibleCount = PROGRESS_PAGE_SIZE;
+    if (list) list.innerHTML = '<li class="workout-progress-empty">Loading sessions…</li>';
+    const more = $('view-progress-more');
+    if (more) more.hidden = true;
+    const count = $('view-progress-count');
+    if (count) {
+      count.hidden = true;
+      count.textContent = '';
+    }
     openModal($('view-progress-modal'));
+    if (!ws || typeof ws.listAllSessionPaths !== 'function') {
+      if (list) list.innerHTML = '<li class="workout-progress-empty">No logged sessions yet.</li>';
+      return;
+    }
+    try {
+      const rawPaths = await ws.listAllSessionPaths();
+      if (requestToken !== progressRequestToken) return;
+      const withWork = [];
+      for (const p of rawPaths) {
+        const sess = await ws.loadSessionByPath(p);
+        if (ws.sessionRecordHasWork(sess)) withWork.push(p);
+      }
+      if (requestToken !== progressRequestToken) return;
+      withWork.sort((a, b) => pathToSortTime(b) - pathToSortTime(a));
+      state.progressPaths = withWork;
+    } catch (e) {
+      console.error('openProgressModal', e);
+      if (requestToken !== progressRequestToken) return;
+      state.progressPaths = [];
+      if (list) list.innerHTML = '<li class="workout-progress-empty">Could not load sessions. Try again.</li>';
+      return;
+    }
+    renderProgressList();
+  }
+
+  function loadMoreProgress() {
+    if (state.progressVisibleCount >= state.progressPaths.length) return;
+    state.progressVisibleCount += PROGRESS_PAGE_SIZE;
+    state.progressSelectedPath = null;
+    renderProgressList();
   }
 
   function onProgressListClick(e) {
@@ -1625,6 +1685,8 @@
 
     $('view-progress-btn') &&
       $('view-progress-btn').addEventListener('click', () => openProgressModal());
+    $('view-progress-more') &&
+      $('view-progress-more').addEventListener('click', () => loadMoreProgress());
     $('view-progress-close') &&
       $('view-progress-close').addEventListener('click', () => closeProgressModal());
     $('view-progress-backdrop') &&
@@ -1637,6 +1699,15 @@
         state.templatesCache = await window.workoutStore.getTemplates();
       }
       await loadWeightUnitPreference();
+      const overlay = $('workout-session-overlay');
+      if (overlay && overlay.style.display === 'flex' && state.session.isoDate) {
+        void refreshExerciseHistoryPanel(true);
+        void primeSessionHistoryCache();
+      }
+      const progress = $('view-progress-modal');
+      if (progress && progress.style.display === 'flex') {
+        void openProgressModal();
+      }
     });
 
     setTimeout(() => {

@@ -2229,6 +2229,14 @@ button.workout-progress-item.is-selected {
   background: var(--surface);
 }
 
+.view-progress-count {
+  margin: 0 0 var(--space-3);
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  text-align: center;
+}
+
+.view-progress-more-btn,
 .view-progress-export-btn {
   width: 100%;
   min-height: 48px;
@@ -2243,11 +2251,17 @@ button.workout-progress-item.is-selected {
   transition: border-color var(--transition-fast), color var(--transition-fast);
 }
 
+.view-progress-more-btn {
+  margin-bottom: var(--space-3);
+}
+
+.view-progress-more-btn:hover:not(:disabled),
 .view-progress-export-btn:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
 }
 
+.view-progress-more-btn:disabled,
 .view-progress-export-btn:disabled {
   opacity: 0.65;
   cursor: wait;
