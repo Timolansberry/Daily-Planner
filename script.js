@@ -315,6 +315,16 @@ const storage = {
       
       console.log('✅ Cleared', totalCleared, 'items from localStorage');
       console.log('Local data cleared for clean Firebase-only experience');
+
+      // Drop in-memory workout caches filled before sign-in. Otherwise an empty
+      // pre-auth read sticks and is treated as the user's history.
+      const workouts = window.workoutStore;
+      if (workouts) {
+        if (workouts._sessionCache) workouts._sessionCache.clear();
+        if (workouts._exerciseHistoryCache) workouts._exerciseHistoryCache.clear();
+        workouts._recentSessionPathsCache = null;
+        if (typeof workouts._forgetSessionPathList === 'function') workouts._forgetSessionPathList();
+      }
     } catch (error) {
       console.error('Error clearing localStorage:', error);
     }
@@ -395,6 +405,9 @@ window.workoutStore = {
   _sessionCache: new Map(),
   _recentSessionPathsCache: null,
   _exerciseHistoryCache: new Map(),
+  _sessionPathsCache: null,
+  _sessionPathsInflight: null,
+  _pathsMemoToken: null,
   sessionLsKey(path) {
     return 'workoutLocal:session:' + path;
   },
@@ -418,6 +431,12 @@ window.workoutStore = {
 
   _clearDerivedCaches() {
     this._exerciseHistoryCache.clear();
+  },
+
+  _forgetSessionPathList() {
+    this._sessionPathsCache = null;
+    this._sessionPathsInflight = null;
+    this._pathsMemoToken = null;
   },
 
   _cacheSession(path, value) {
@@ -605,22 +624,7 @@ window.workoutStore = {
     }
     this._cacheSession(path, null);
     this._clearDerivedCaches();
-    const list = await this.getRecentSessionPaths(80);
-    const merged = list.filter((p) => p !== path);
-    this._recentSessionPathsCache = merged.slice();
-    if (storage._firebaseReady && base && window.firebase && window.firebase.db) {
-      try {
-        const { ref, set } = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
-        await set(ref(window.firebase.db, `${base}/_meta/recentSessionPaths`), merged);
-      } catch (e) {
-        console.error('workoutStore.deleteSession meta', e);
-      }
-    }
-    try {
-      this._writeMetaLocal({ recentSessionPaths: merged });
-    } catch (e) {
-      console.error('workoutStore.deleteSession meta ls', e);
-    }
+    this._forgetSessionPathList();
   },
 
   async saveSession(isoDate, sessionData) {
@@ -646,23 +650,7 @@ window.workoutStore = {
     localStorage.setItem(this.sessionLsKey(path), JSON.stringify(payload));
     this._cacheSession(path, payload);
     this._clearDerivedCaches();
-    await this._pushRecentPath(path);
-  },
-
-  async _pushRecentPath(path) {
-    const list = await this.getRecentSessionPaths(80);
-    const merged = [path, ...list.filter((p) => p !== path)].slice(0, 50);
-    this._recentSessionPathsCache = merged.slice();
-    const base = this._base();
-    if (storage._firebaseReady && base && window.firebase && window.firebase.db) {
-      try {
-        const { ref, set } = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
-        await set(ref(window.firebase.db, `${base}/_meta/recentSessionPaths`), merged);
-      } catch (e) {
-        console.error('workoutStore._pushRecentPath', e);
-      }
-    }
-    this._writeMetaLocal({ recentSessionPaths: merged });
+    this._forgetSessionPathList();
   },
 
   async getRecentSessionPaths(limit) {
@@ -750,20 +738,19 @@ window.workoutStore = {
    * @param {string} excludePath — YYYY/MM/DD of current session (skip same day)
    */
   async getExerciseHistory(templateId, name, excludePath, limit) {
-    const cap = limit || 15;
-    const cacheKey = this._historyCacheKey(templateId, name, excludePath, cap);
+    const cacheKey = this._historyCacheKey(templateId, name, excludePath, limit);
     if (this._exerciseHistoryCache.has(cacheKey)) {
       return this._exerciseHistoryCache.get(cacheKey);
     }
-    const paths = await this.preloadRecentSessions(40);
+    const paths = await this.collectAllSessionPaths();
     const history = [];
     const nameKey = (name || '').trim().toLowerCase();
-    const candidatePaths = paths.filter((p) => p !== excludePath);
-    const sessions = await Promise.all(candidatePaths.map((p) => this.loadSessionByPath(p)));
+    const candidatePaths = paths
+      .filter((p) => p !== excludePath)
+      .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
 
-    for (let i = 0; i < candidatePaths.length; i++) {
-      const p = candidatePaths[i];
-      const session = sessions[i];
+    for (const p of candidatePaths) {
+      const session = await this.loadSessionByPath(p);
       if (!session || !Array.isArray(session.exercises)) continue;
       for (const ex of session.exercises) {
         let match = false;
@@ -812,7 +799,6 @@ window.workoutStore = {
         }
         break;
       }
-      if (history.length >= cap) break;
     }
     const pathToTime = (p) => {
       const parts = (p || '').split('/');
@@ -828,16 +814,28 @@ window.workoutStore = {
   },
 
   /**
-   * Paths under workout/ that are sessions: YYYY/MM/DD (merged from Firebase tree, recent list, localStorage).
+   * Session paths YYYY/MM/DD from the date tree (plus any local session keys).
+   * One in-flight read is shared and memoized, including each day's body, until
+   * save, delete, or clearLocalData. A failed read is not memoized.
    */
   async collectAllSessionPaths() {
-    const paths = new Set();
+    if (Array.isArray(this._sessionPathsCache)) return this._sessionPathsCache.slice();
+    if (this._sessionPathsInflight) return (await this._sessionPathsInflight).slice();
+    const token = {};
+    this._pathsMemoToken = token;
+    const pending = this._readSessionPaths(token);
+    this._sessionPathsInflight = pending;
     try {
-      const recent = await this.getRecentSessionPaths(500);
-      recent.forEach((p) => paths.add(p));
-    } catch (e) {
-      console.error('workoutStore.collectAllSessionPaths recent', e);
+      const paths = await pending;
+      if (this._pathsMemoToken === token) this._sessionPathsCache = paths.slice();
+      return paths.slice();
+    } finally {
+      if (this._sessionPathsInflight === pending) this._sessionPathsInflight = null;
     }
+  },
+
+  async _readSessionPaths(token) {
+    const paths = new Set();
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
@@ -853,6 +851,7 @@ window.workoutStore = {
       try {
         const { ref, get } = await import("https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js");
         const snap = await get(ref(window.firebase.db, base));
+        const cacheBodies = this._pathsMemoToken === token;
         if (snap.exists()) {
           const val = snap.val();
           for (const y of Object.keys(val || {})) {
@@ -868,13 +867,16 @@ window.workoutStore = {
                 if (!/^\d{1,2}$/.test(d)) continue;
                 const mm = String(m).padStart(2, '0');
                 const dd = String(d).padStart(2, '0');
-                paths.add(`${y}/${mm}/${dd}`);
+                const path = `${y}/${mm}/${dd}`;
+                paths.add(path);
+                if (cacheBodies && days[d] && typeof days[d] === 'object') this._cacheSession(path, days[d]);
               }
             }
           }
         }
       } catch (e) {
         console.error('workoutStore.collectAllSessionPaths firebase', e);
+        throw e;
       }
     }
     return Array.from(paths).sort();
