@@ -4387,10 +4387,16 @@ button.workout-progress-item.is-selected {
   
   .user-info-menu-content .info-row {
     margin-bottom: 1.5rem;
+    /* Stack so the username field and email can use the full panel width. */
+    flex-direction: column;
+    align-items: stretch;
+    min-width: 0;
+    max-width: 100%;
   }
   
   .user-info-menu-content .info-row label {
     display: block;
+    min-width: 0;
     color: var(--muted);
     font-size: 0.875rem;
     font-weight: 500;
@@ -4400,10 +4406,16 @@ button.workout-progress-item.is-selected {
   .user-info-menu-content .info-row span {
     color: var(--text);
     font-weight: 500;
+    min-width: 0;
+    max-width: 100%;
+    text-align: left;
+    overflow-wrap: anywhere;
   }
   
   .menu-input {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     padding: 0.75rem;
     background: var(--bg);
     border: 1px solid var(--border);
