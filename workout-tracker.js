@@ -14,7 +14,7 @@
   }
 
   const KG_PER_LB = 0.45359237;
-  const HISTORY_LIMIT = 500;
+  const HISTORY_LIMIT = 80;
   const RECENT_HISTORY_PRELOAD_LIMIT = 40;
   const PROGRESS_PAGE_SIZE = 25;
 
@@ -71,6 +71,8 @@
     progressSelectedPath: null,
     progressPaths: [],
     progressVisibleCount: 25,
+    progressFromServer: false,
+    historySyncedAfterAuth: false,
     historyShowAll: false,
     historyCollapsed: false,
     historyListForPanel: null,
@@ -1066,7 +1068,18 @@
       body.removeAttribute('aria-hidden');
     }
     if (moreBtn) moreBtn.style.display = 'none';
-    const hist = await ws.getExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT);
+    let hist;
+    try {
+      hist = await ws.getExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT);
+    } catch (e) {
+      console.error('refreshExerciseHistoryPanel', e);
+      if (requestToken !== state.historyRequestToken || state.historyActiveKey !== key) return;
+      state.historyListForPanel = null;
+      if (content) {
+        content.innerHTML = '<p class="workout-history-empty">Could not load previous logs.</p>';
+      }
+      return;
+    }
     if (requestToken !== state.historyRequestToken || state.historyActiveKey !== key) return;
     state.historyListForPanel = hist;
     renderHistoryPanelBody();
@@ -1322,11 +1335,12 @@
     }
     if (count) {
       count.hidden = total === 0;
-      count.textContent = !total
-        ? ''
-        : visible.length < total
-          ? `Showing ${visible.length} of ${total} sessions`
-          : `Showing all ${total} session${total === 1 ? '' : 's'}`;
+      count.textContent =
+        total === 0
+          ? ''
+          : visible.length < total
+            ? `Showing ${visible.length} of ${total} sessions`
+            : `Showing all ${total} session${total === 1 ? '' : 's'}`;
     }
     if (more) {
       const remaining = total - visible.length;
@@ -1335,47 +1349,44 @@
     }
   }
 
-  let progressRequestToken = 0;
-
-  async function openProgressModal() {
+  async function loadProgressList() {
     const ws = window.workoutStore;
-    const requestToken = ++progressRequestToken;
     const list = $('view-progress-list');
-    state.progressSelectedPath = null;
-    state.progressPaths = [];
-    state.progressVisibleCount = PROGRESS_PAGE_SIZE;
-    if (list) list.innerHTML = '<li class="workout-progress-empty">Loading sessions…</li>';
-    const more = $('view-progress-more');
-    if (more) more.hidden = true;
-    const count = $('view-progress-count');
-    if (count) {
-      count.hidden = true;
-      count.textContent = '';
-    }
-    openModal($('view-progress-modal'));
-    if (!ws || typeof ws.listAllSessionPaths !== 'function') {
-      if (list) list.innerHTML = '<li class="workout-progress-empty">No logged sessions yet.</li>';
-      return;
-    }
+    if (!ws || !list) return;
     try {
-      const rawPaths = await ws.listAllSessionPaths();
-      if (requestToken !== progressRequestToken) return;
+      const rawPaths = await ws.collectAllSessionPaths();
       const withWork = [];
       for (const p of rawPaths) {
         const sess = await ws.loadSessionByPath(p);
         if (ws.sessionRecordHasWork(sess)) withWork.push(p);
       }
-      if (requestToken !== progressRequestToken) return;
       withWork.sort((a, b) => pathToSortTime(b) - pathToSortTime(a));
       state.progressPaths = withWork;
+      state.progressFromServer = !!(window.storage && window.storage._firebaseReady);
+      renderProgressList();
     } catch (e) {
       console.error('openProgressModal', e);
-      if (requestToken !== progressRequestToken) return;
+      state.progressFromServer = false;
       state.progressPaths = [];
-      if (list) list.innerHTML = '<li class="workout-progress-empty">Could not load sessions. Try again.</li>';
-      return;
+      list.innerHTML = '<li class="workout-progress-empty">Could not load sessions.</li>';
+      const more = $('view-progress-more');
+      if (more) more.hidden = true;
+      const count = $('view-progress-count');
+      if (count) count.hidden = true;
     }
-    renderProgressList();
+  }
+
+  async function openProgressModal() {
+    state.progressSelectedPath = null;
+    state.progressPaths = [];
+    state.progressVisibleCount = PROGRESS_PAGE_SIZE;
+    state.progressFromServer = false;
+    const list = $('view-progress-list');
+    const more = $('view-progress-more');
+    if (list) list.innerHTML = '<li class="workout-progress-empty">Loading sessions…</li>';
+    if (more) more.hidden = true;
+    openModal($('view-progress-modal'));
+    await loadProgressList();
   }
 
   function loadMoreProgress() {
@@ -1699,14 +1710,18 @@
         state.templatesCache = await window.workoutStore.getTemplates();
       }
       await loadWeightUnitPreference();
-      const overlay = $('workout-session-overlay');
-      if (overlay && overlay.style.display === 'flex' && state.session.isoDate) {
-        void refreshExerciseHistoryPanel(true);
-        void primeSessionHistoryCache();
-      }
       const progress = $('view-progress-modal');
-      if (progress && progress.style.display === 'flex') {
-        void openProgressModal();
+      if (progress && progress.style.display === 'flex' && !state.progressFromServer) {
+        await loadProgressList();
+      }
+      const ws = window.workoutStore;
+      if (!state.historySyncedAfterAuth && ws) {
+        if (ws._exerciseHistoryCache) ws._exerciseHistoryCache.clear();
+        state.historySyncedAfterAuth = true;
+        const overlay = $('workout-session-overlay');
+        if (overlay && overlay.style.display === 'flex' && state.session.isoDate) {
+          void refreshExerciseHistoryPanel(true);
+        }
       }
     });
 
