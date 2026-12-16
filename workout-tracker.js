@@ -14,7 +14,6 @@
   }
 
   const KG_PER_LB = 0.45359237;
-  const HISTORY_LIMIT = 80;
   const RECENT_HISTORY_PRELOAD_LIMIT = 40;
   const PROGRESS_PAGE_SIZE = 25;
 
@@ -1049,7 +1048,7 @@
     if (!force) {
       const cached =
         typeof ws.getCachedExerciseHistory === 'function'
-          ? ws.getCachedExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT)
+          ? ws.getCachedExerciseHistory(ex.templateId, ex.name, path)
           : null;
       if (cached) {
         state.historyListForPanel = cached;
@@ -1070,7 +1069,7 @@
     if (moreBtn) moreBtn.style.display = 'none';
     let hist;
     try {
-      hist = await ws.getExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT);
+      hist = await ws.getExerciseHistory(ex.templateId, ex.name, path);
     } catch (e) {
       console.error('refreshExerciseHistoryPanel', e);
       if (requestToken !== state.historyRequestToken || state.historyActiveKey !== key) return;
@@ -1097,7 +1096,7 @@
           const cacheKey = buildHistoryStateKey(ex, path);
           if (!cacheKey || seen.has(cacheKey)) return Promise.resolve();
           seen.add(cacheKey);
-          return ws.getExerciseHistory(ex.templateId, ex.name, path, HISTORY_LIMIT);
+          return ws.getExerciseHistory(ex.templateId, ex.name, path);
         })
       );
       if (state.historyActiveKey && state.historyActiveKey === buildHistoryStateKey(currentExercise(), path)) {

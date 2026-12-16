@@ -113,6 +113,18 @@ vm.runInContext(source + '\nwindow.__storage = storage;\n', vm.createContext(san
 const ws = sandbox.window.workoutStore;
 sandbox.window.__storage.initFirebase('user-1', 'daily-planner');
 
+let treeGets = 0;
+const readDb = api.get;
+api.get = async (ref) => {
+  if (String(ref._path).endsWith('/workout')) treeGets += 1;
+  return readDb(ref);
+};
+await Promise.all([
+  ws.getExerciseHistory('curl', 'Curl', '2026/12/15', 80),
+  ws.getExerciseHistory('other', 'Other', '2026/12/15', 80)
+]);
+assert.equal(treeGets, 1, 'one tree read is shared across exercise history calls');
+
 const paths = Array.from(await ws.collectAllSessionPaths());
 assert.deepEqual(tree._meta.recentSessionPaths, ['2026/12/15']);
 assert.deepEqual(paths, ['2026/04/06', '2026/08/01', '2026/12/15']);
